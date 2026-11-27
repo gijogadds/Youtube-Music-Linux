@@ -1,0 +1,13 @@
+[Desktop Entry]
+Name=YouTube Music
+GenericName=Music Player
+Comment=Independent lightweight YouTube Music desktop app for Linux
+Exec=youtube-music-linux %U
+Icon=youtube-music-linux
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Music;Player;
+Keywords=youtube;music;streaming;audio;player;
+StartupNotify=true
+StartupWMClass=youtube-music-linux
+X-GNOME-UsesNotifications=true

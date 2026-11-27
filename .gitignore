@@ -1,0 +1,4 @@
+build/
+youtube-music-linux
+*.log
+.DS_Store

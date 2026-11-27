@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="ytmBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF1E1E"/>
+      <stop offset="100%" stop-color="#CC0000"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#000000" flood-opacity="0.35"/>
+    </filter>
+  </defs>
+  <!-- Outer red disc -->
+  <circle cx="128" cy="128" r="118" fill="url(#ytmBg)" filter="url(#shadow)"/>
+  <!-- Inner white ring -->
+  <circle cx="128" cy="128" r="72" fill="none" stroke="#FFFFFF" stroke-width="10" opacity="0.96"/>
+  <!-- Crisp play triangle -->
+  <polygon points="109,94 109,162 167,128" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="4" stroke-linejoin="round"/>
+</svg>
