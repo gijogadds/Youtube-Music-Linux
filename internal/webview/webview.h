@@ -12,6 +12,7 @@ typedef struct {
     const char *data_dir;
     const char *cache_dir;
     const char *user_agent;
+    const char *preload_js;
     const char *inject_js;
     const char *adblock_js;
     int width;

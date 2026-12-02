@@ -345,6 +345,27 @@ static gboolean on_key_press(GtkWidget *widget, GdkEventKey *event, gpointer dat
         gtk_main_quit();
         return TRUE;
     }
+    // Hardware / headset media keys when the window is focused
+    if (event->keyval == GDK_KEY_AudioPlay) {
+        ytm_eval_js("window.__ytmControl && window.__ytmControl.playPause();");
+        return TRUE;
+    }
+    if (event->keyval == GDK_KEY_AudioPause) {
+        ytm_eval_js("window.__ytmControl && window.__ytmControl.pause();");
+        return TRUE;
+    }
+    if (event->keyval == GDK_KEY_AudioStop) {
+        ytm_eval_js("window.__ytmControl && window.__ytmControl.stop();");
+        return TRUE;
+    }
+    if (event->keyval == GDK_KEY_AudioNext) {
+        ytm_eval_js("window.__ytmControl && window.__ytmControl.next();");
+        return TRUE;
+    }
+    if (event->keyval == GDK_KEY_AudioPrev) {
+        ytm_eval_js("window.__ytmControl && window.__ytmControl.previous();");
+        return TRUE;
+    }
     return FALSE;
 }
 
@@ -763,6 +784,18 @@ void ytm_run(const ytm_options_t *opts) {
     webkit_user_content_manager_register_script_message_handler(ucm, "ytm");
     g_signal_connect(ucm, "script-message-received::ytm", G_CALLBACK(on_script_message), NULL);
 
+    if (opts->preload_js && opts->preload_js[0] != '\0') {
+        WebKitUserScript *preload_script = webkit_user_script_new(
+            opts->preload_js,
+            WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START,
+            NULL,
+            NULL
+        );
+        webkit_user_content_manager_add_script(ucm, preload_script);
+        webkit_user_script_unref(preload_script);
+    }
+
     if (opts->ad_block && opts->adblock_js && opts->adblock_js[0] != '\0') {
         WebKitUserScript *ad_script = webkit_user_script_new(
             opts->adblock_js,
@@ -787,12 +820,22 @@ void ytm_run(const ytm_options_t *opts) {
         webkit_user_script_unref(script);
     }
 
+    // Explicitly allow autoplay with sound so track-to-track transitions and
+    // MPRIS/headset Play commands are never blocked by WebKitGTK's default
+    // WEBKIT_AUTOPLAY_ALLOW_WITHOUT_SOUND policy.
+    WebKitWebsitePolicies *policies = webkit_website_policies_new_with_policies(
+        "autoplay", WEBKIT_AUTOPLAY_ALLOW,
+        NULL
+    );
+
     GtkWidget *wv = GTK_WIDGET(g_object_new(
         WEBKIT_TYPE_WEB_VIEW,
         "web-context", ctx,
         "user-content-manager", ucm,
+        "website-policies", policies,
         NULL
     ));
+    g_object_unref(policies);
     g_app.webview = wv;
 
     GdkRGBA bg = { 0.012, 0.012, 0.012, 1.0 }; // #030303
@@ -807,7 +850,10 @@ void ytm_run(const ytm_options_t *opts) {
     webkit_settings_set_enable_smooth_scrolling(settings, TRUE);
     webkit_settings_set_enable_mediasource(settings, TRUE);
     webkit_settings_set_enable_media_stream(settings, TRUE);
+    webkit_settings_set_enable_encrypted_media(settings, TRUE);
+    webkit_settings_set_enable_media_capabilities(settings, TRUE);
     webkit_settings_set_media_playback_requires_user_gesture(settings, FALSE);
+    webkit_settings_set_media_playback_allows_inline(settings, TRUE);
     webkit_settings_set_javascript_can_open_windows_automatically(settings, TRUE);
     webkit_settings_set_enable_back_forward_navigation_gestures(settings, TRUE);
 

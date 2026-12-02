@@ -114,7 +114,20 @@
 
   // 2. Playback & Mini-Mode controls exposed to Go
   function getVideo() {
-    return document.querySelector('video');
+    return (
+      document.querySelector('video.video-stream') ||
+      document.querySelector('#movie_player video') ||
+      document.querySelector('video')
+    );
+  }
+
+  function getMoviePlayer() {
+    return document.querySelector('#movie_player');
+  }
+
+  function getMediaSessionHandler(action) {
+    const h = navigator.mediaSession && navigator.mediaSession.__ytmHandlers;
+    return h && typeof h[action] === 'function' ? h[action] : null;
   }
 
   function clickSelector(selectors) {
@@ -128,61 +141,146 @@
     return false;
   }
 
+  let userPaused = false;
+  let expectAutoAdvance = false;
+  let endedAt = 0;
+
+  function scheduleEmit() {
+    emitState();
+    setTimeout(emitState, 150);
+  }
+
+  function doPlay() {
+    userPaused = false;
+    const p = getMoviePlayer();
+    const v = getVideo();
+
+    if (p && typeof p.playVideo === 'function') {
+      try { p.playVideo(); } catch (_) {}
+    }
+    if (v && v.paused) {
+      const msPlay = getMediaSessionHandler('play');
+      if (msPlay) {
+        try { msPlay(); } catch (_) {}
+      }
+    }
+    if (v && v.paused) {
+      try {
+        const res = v.play();
+        if (res && typeof res.catch === 'function') {
+          res.catch(function () {
+            clickSelector(['#play-pause-button', 'tp-yt-paper-icon-button.play-pause-button', '.play-pause-button']);
+          });
+        }
+      } catch (_) {
+        clickSelector(['#play-pause-button', 'tp-yt-paper-icon-button.play-pause-button', '.play-pause-button']);
+      }
+    } else if (!v) {
+      clickSelector(['#play-pause-button', 'tp-yt-paper-icon-button.play-pause-button', '.play-pause-button']);
+    }
+    scheduleEmit();
+  }
+
+  function doPause() {
+    userPaused = true;
+    expectAutoAdvance = false;
+    const p = getMoviePlayer();
+    const v = getVideo();
+
+    if (p && typeof p.pauseVideo === 'function') {
+      try { p.pauseVideo(); } catch (_) {}
+    }
+    if (v && !v.paused) {
+      const msPause = getMediaSessionHandler('pause');
+      if (msPause) {
+        try { msPause(); } catch (_) {}
+      }
+    }
+    if (v && !v.paused) {
+      try { v.pause(); } catch (_) {}
+    }
+    if (v && !v.paused) {
+      clickSelector(['#play-pause-button', 'tp-yt-paper-icon-button.play-pause-button', '.play-pause-button']);
+    }
+    scheduleEmit();
+  }
+
   window.__ytmControl = {
     playPause: function () {
-      if (clickSelector(['#play-pause-button', 'tp-yt-paper-icon-button.play-pause-button', '.play-pause-button'])) {
-        return;
-      }
       const v = getVideo();
       if (v) {
-        if (v.paused) v.play();
-        else v.pause();
+        if (v.paused || v.ended) {
+          doPlay();
+        } else {
+          doPause();
+        }
+        return;
       }
+      clickSelector(['#play-pause-button', 'tp-yt-paper-icon-button.play-pause-button', '.play-pause-button']);
+      scheduleEmit();
     },
     play: function () {
-      const v = getVideo();
-      if (v && v.paused) {
-        if (!clickSelector(['#play-pause-button', '.play-pause-button'])) {
-          v.play();
-        }
-      }
+      doPlay();
     },
     pause: function () {
-      const v = getVideo();
-      if (v && !v.paused) {
-        if (!clickSelector(['#play-pause-button', '.play-pause-button'])) {
-          v.pause();
-        }
-      }
+      doPause();
     },
     stop: function () {
-      const v = getVideo();
-      if (v && !v.paused) {
-        v.pause();
-      }
+      doPause();
     },
     next: function () {
-      clickSelector(['.next-button', 'tp-yt-paper-icon-button.next-button', '[aria-label="Next"], [aria-label="Próxima"]']);
+      userPaused = false;
+      expectAutoAdvance = true;
+      endedAt = Date.now();
+      if (!clickSelector(['.next-button', 'tp-yt-paper-icon-button.next-button', '[aria-label="Next"], [aria-label="Próxima"]'])) {
+        const msNext = getMediaSessionHandler('nexttrack');
+        if (msNext) {
+          try { msNext(); } catch (_) {}
+        } else {
+          const p = getMoviePlayer();
+          if (p && typeof p.nextVideo === 'function') {
+            try { p.nextVideo(); } catch (_) {}
+          }
+        }
+      }
+      scheduleEmit();
     },
     previous: function () {
-      clickSelector(['.previous-button', 'tp-yt-paper-icon-button.previous-button', '[aria-label="Previous"], [aria-label="Anterior"]']);
+      userPaused = false;
+      expectAutoAdvance = true;
+      endedAt = Date.now();
+      if (!clickSelector(['.previous-button', 'tp-yt-paper-icon-button.previous-button', '[aria-label="Previous"], [aria-label="Anterior"]'])) {
+        const msPrev = getMediaSessionHandler('previoustrack');
+        if (msPrev) {
+          try { msPrev(); } catch (_) {}
+        } else {
+          const p = getMoviePlayer();
+          if (p && typeof p.previousVideo === 'function') {
+            try { p.previousVideo(); } catch (_) {}
+          }
+        }
+      }
+      scheduleEmit();
     },
     seek: function (offsetSec) {
       const v = getVideo();
       if (v && Number.isFinite(v.duration)) {
         v.currentTime = Math.max(0, Math.min(v.duration, v.currentTime + offsetSec));
+        scheduleEmit();
       }
     },
     setPosition: function (posSec) {
       const v = getVideo();
       if (v && Number.isFinite(v.duration)) {
         v.currentTime = Math.max(0, Math.min(v.duration, posSec));
+        scheduleEmit();
       }
     },
     setVolume: function (vol) {
       const v = getVideo();
       if (v) {
         v.volume = Math.max(0, Math.min(1, vol));
+        scheduleEmit();
       }
     },
     setMiniMode: function (active) {
@@ -193,6 +291,55 @@
       }, 150);
     }
   };
+
+  // Track intentional user clicks on play/pause so our continuity guard never
+  // fights an explicit user pause.
+  document.addEventListener('click', function (ev) {
+    const t = ev.target;
+    if (!t || !t.closest) return;
+    if (t.closest('#play-pause-button, .play-pause-button')) {
+      const v = getVideo();
+      if (v) {
+        // Before click toggles it: if currently playing, user is pausing.
+        userPaused = !v.paused;
+        if (userPaused) expectAutoAdvance = false;
+      }
+    }
+  }, true);
+
+  // Dismiss "Are you still listening?" (ytmusic-you-there-renderer) if it ever appears
+  function dismissYouTherePrompt() {
+    const prompt = document.querySelector('ytmusic-you-there-renderer');
+    if (prompt) {
+      const btn = prompt.querySelector('button, tp-yt-paper-button, yt-button-renderer');
+      if (btn) {
+        try { btn.click(); } catch (_) {}
+      }
+    }
+  }
+
+  // Ensure continuous playback across track transitions if a new track loads paused
+  function ensureContinuousPlayback() {
+    dismissYouTherePrompt();
+    if (!expectAutoAdvance || userPaused) return;
+    if (Date.now() - endedAt > 12000) {
+      expectAutoAdvance = false;
+      return;
+    }
+    const v = getVideo();
+    if (v && v.paused && !v.ended && v.readyState >= 1 && v.currentTime < 2) {
+      const p = getMoviePlayer();
+      if (p && typeof p.playVideo === 'function') {
+        try { p.playVideo(); } catch (_) {}
+      }
+      if (v.paused) {
+        try {
+          const res = v.play();
+          if (res && typeof res.catch === 'function') res.catch(function () {});
+        } catch (_) {}
+      }
+    }
+  }
 
   // 3. Extract current track & playback state and bridge to Go
   let lastPayload = '';
@@ -231,7 +378,7 @@
     }
 
     const v = getVideo();
-    const playing = v ? (!v.paused && !v.ended && v.readyState >= 2) : false;
+    const playing = v ? (!v.paused && !v.ended) : false;
     const position = v && Number.isFinite(v.currentTime) ? v.currentTime : 0;
     const duration = v && Number.isFinite(v.duration) ? v.duration : 0;
     const volume = v && Number.isFinite(v.volume) ? v.volume : 1;
@@ -262,8 +409,36 @@
     } catch (_) {}
   }
 
-  setInterval(emitState, 1000);
-  document.addEventListener('play', emitState, true);
+  setInterval(function () {
+    ensureContinuousPlayback();
+    emitState();
+  }, 1000);
+
+  document.addEventListener('play', function () {
+    userPaused = false;
+    expectAutoAdvance = false;
+    emitState();
+  }, true);
+  document.addEventListener('playing', function () {
+    userPaused = false;
+    expectAutoAdvance = false;
+    emitState();
+  }, true);
   document.addEventListener('pause', emitState, true);
-  document.addEventListener('ended', emitState, true);
+  document.addEventListener('ended', function () {
+    if (!userPaused) {
+      expectAutoAdvance = true;
+      endedAt = Date.now();
+    }
+    emitState();
+  }, true);
+  document.addEventListener('loadedmetadata', function () {
+    ensureContinuousPlayback();
+    emitState();
+  }, true);
+  document.addEventListener('canplay', function () {
+    ensureContinuousPlayback();
+    emitState();
+  }, true);
+  document.addEventListener('durationchange', emitState, true);
 })();

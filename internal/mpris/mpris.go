@@ -49,21 +49,15 @@ func Start(h Handlers) (*Server, error) {
 		return nil, err
 	}
 
-	reply, err := conn.RequestName(busName, dbus.NameFlagReplaceExisting)
-	if err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	if reply != dbus.RequestNameReplyPrimaryOwner && reply != dbus.RequestNameReplyAlreadyOwner {
-		_ = conn.Close()
-		return nil, fmt.Errorf("mpris: bus name %s already owned", busName)
-	}
-
 	s := &Server{
 		conn:     conn,
 		handlers: h,
 	}
 
+	// Export all D-Bus interfaces, properties, and introspection BEFORE requesting
+	// the well-known bus name. Otherwise daemons like BlueZ mpris-proxy and
+	// gsd-media-keys immediately query Properties.GetAll on NameOwnerChanged and
+	// fail with "Object does not implement org.freedesktop.DBus.Properties".
 	if err := conn.Export(&rootMethods{s: s}, objectPath, ifaceRoot); err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -142,7 +136,20 @@ func Start(h Handlers) (*Server, error) {
 			},
 		},
 	}
-	_ = conn.Export(introspect.NewIntrospectable(node), objectPath, "org.freedesktop.DBus.Introspectable")
+	if err := conn.Export(introspect.NewIntrospectable(node), objectPath, "org.freedesktop.DBus.Introspectable"); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+
+	reply, err := conn.RequestName(busName, dbus.NameFlagReplaceExisting)
+	if err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	if reply != dbus.RequestNameReplyPrimaryOwner && reply != dbus.RequestNameReplyAlreadyOwner {
+		_ = conn.Close()
+		return nil, fmt.Errorf("mpris: bus name %s already owned", busName)
+	}
 
 	return s, nil
 }

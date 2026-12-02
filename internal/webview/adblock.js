@@ -57,11 +57,18 @@
           if (!ct.includes('application/json')) return resp;
           return resp.clone().json().then(function (json) {
             stripAdsFromObject(json);
-            return new Response(JSON.stringify(json), {
+            const headers = new Headers(resp.headers);
+            headers.delete('content-length');
+            headers.delete('content-encoding');
+            const cleanResp = new Response(JSON.stringify(json), {
               status: resp.status,
               statusText: resp.statusText,
-              headers: resp.headers
+              headers: headers
             });
+            try {
+              Object.defineProperty(cleanResp, 'url', { value: resp.url });
+            } catch (_) {}
+            return cleanResp;
           }).catch(function () {
             return resp;
           });
@@ -118,13 +125,17 @@
   }
 
   // 5. Fallback player guard: if an ad ever slips through, mute + skip immediately
+  let mutedByAdblock = false;
   function skipActiveAd() {
     const player = document.querySelector('#movie_player');
     const adActive = player && (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'));
+    const video = document.querySelector('video');
     if (adActive) {
-      const video = document.querySelector('video');
       if (video) {
-        video.muted = true;
+        if (!video.muted) {
+          video.muted = true;
+          mutedByAdblock = true;
+        }
         if (Number.isFinite(video.duration) && video.duration > 0) {
           video.currentTime = video.duration;
         }
@@ -139,6 +150,9 @@
         const btn = document.querySelector(sel);
         if (btn) btn.click();
       }
+    } else if (mutedByAdblock && video) {
+      video.muted = false;
+      mutedByAdblock = false;
     }
   }
 

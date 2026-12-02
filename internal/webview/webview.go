@@ -17,6 +17,9 @@ import (
 	"github.com/gijogadds/Youtube-Music-Linux/internal/state"
 )
 
+//go:embed preload.js
+var preloadJS string
+
 //go:embed inject.js
 var injectJS string
 
@@ -73,6 +76,7 @@ func Run(opts Options) {
 	cDataDir := C.CString(opts.DataDir)
 	cCacheDir := C.CString(opts.CacheDir)
 	cUserAgent := C.CString(opts.UserAgent)
+	cPreloadJS := C.CString(preloadJS)
 	cInjectJS := C.CString(injectJS)
 	cAdblockJS := C.CString(adblockJS)
 
@@ -84,6 +88,7 @@ func Run(opts Options) {
 		C.free(unsafe.Pointer(cDataDir))
 		C.free(unsafe.Pointer(cCacheDir))
 		C.free(unsafe.Pointer(cUserAgent))
+		C.free(unsafe.Pointer(cPreloadJS))
 		C.free(unsafe.Pointer(cInjectJS))
 		C.free(unsafe.Pointer(cAdblockJS))
 	}()
@@ -104,6 +109,7 @@ func Run(opts Options) {
 		data_dir:        cDataDir,
 		cache_dir:       cCacheDir,
 		user_agent:      cUserAgent,
+		preload_js:      cPreloadJS,
 		inject_js:       cInjectJS,
 		adblock_js:      cAdblockJS,
 		width:           C.int(opts.Width),
