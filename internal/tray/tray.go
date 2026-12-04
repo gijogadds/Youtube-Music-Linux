@@ -117,10 +117,6 @@ func Start(initial MenuState, cb Callbacks) (*Tray, error) {
 	}
 
 	busName := fmt.Sprintf("org.kde.StatusNotifierItem-%d-1", os.Getpid())
-	if _, err := conn.RequestName(busName, dbus.NameFlagDoNotQueue); err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
 
 	t := &Tray{
 		conn:     conn,
@@ -130,6 +126,8 @@ func Start(initial MenuState, cb Callbacks) (*Tray, error) {
 		revision: 1,
 	}
 
+	// Export all D-Bus objects, properties, and introspection BEFORE requesting
+	// the bus name so watchers never see an unexported object.
 	if err := conn.Export(&sniMethods{t: t}, sniPath, sniInterface); err != nil {
 		_ = conn.Close()
 		return nil, err
@@ -238,7 +236,15 @@ func Start(initial MenuState, cb Callbacks) (*Tray, error) {
 			},
 		},
 	}
-	_ = conn.Export(introspect.NewIntrospectable(menuNode), menuPath, "org.freedesktop.DBus.Introspectable")
+	if err := conn.Export(introspect.NewIntrospectable(menuNode), menuPath, "org.freedesktop.DBus.Introspectable"); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+
+	if _, err := conn.RequestName(busName, dbus.NameFlagDoNotQueue); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
 
 	t.registerWithWatcher()
 	return t, nil
@@ -251,16 +257,22 @@ func (t *Tray) registerWithWatcher() {
 
 // Update updates the tray tooltip and menu items, emitting LayoutUpdated.
 func (t *Tray) Update(st MenuState) {
-	if t == nil || t.conn == nil {
+	if t == nil {
 		return
 	}
 	t.mu.Lock()
+	conn := t.conn
+	sniProps := t.sniProps
+	if conn == nil {
+		t.mu.Unlock()
+		return
+	}
 	t.st = st
 	t.revision++
 	rev := t.revision
 	t.mu.Unlock()
 
-	if t.sniProps != nil {
+	if sniProps != nil {
 		desc := st.Track.DisplayTitle()
 		if st.Track.Title != "" {
 			if st.Track.Playing {
@@ -269,14 +281,14 @@ func (t *Tray) Update(st MenuState) {
 				desc = "⏸ " + desc
 			}
 		}
-		t.sniProps.SetMust(sniInterface, "ToolTip", toolTip{
+		sniProps.SetMust(sniInterface, "ToolTip", toolTip{
 			Title:       config.AppName,
 			Description: desc,
 		})
-		_ = t.conn.Emit(sniPath, sniInterface+".NewToolTip")
+		_ = conn.Emit(sniPath, sniInterface+".NewToolTip")
 	}
 
-	_ = t.conn.Emit(menuPath, menuIface+".LayoutUpdated", rev, int32(0))
+	_ = conn.Emit(menuPath, menuIface+".LayoutUpdated", rev, int32(0))
 }
 
 // Close closes the tray D-Bus connection.
@@ -284,8 +296,13 @@ func (t *Tray) Close() {
 	if t == nil {
 		return
 	}
-	if t.conn != nil {
-		_ = t.conn.Close()
+	t.mu.Lock()
+	conn := t.conn
+	t.conn = nil
+	t.sniProps = nil
+	t.mu.Unlock()
+	if conn != nil {
+		_ = conn.Close()
 	}
 }
 

@@ -7,6 +7,7 @@ type TrackState struct {
 	Album       string  `json:"album"`
 	ArtworkURL  string  `json:"artwork"`
 	URL         string  `json:"url"`
+	WatchURL    string  `json:"watch_url"`
 	Playing     bool    `json:"playing"`
 	PositionSec float64 `json:"position"`
 	DurationSec float64 `json:"duration"`

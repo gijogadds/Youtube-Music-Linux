@@ -10,6 +10,7 @@ typedef struct {
     GtkWidget *window;
     GtkWidget *header;
     GtkWidget *webview;
+    WebKitUserContentManager *ucm;
 
     // Full-mode HeaderBar widgets
     GtkWidget *btn_back;
@@ -27,6 +28,10 @@ typedef struct {
     GtkWidget *mini_btn_expand;
 
     char *home_url;
+    char *preload_js;
+    char *inject_js;
+    char *adblock_js;
+    bool ad_block;
     bool close_to_tray;
     bool always_on_top;
     bool force_quit;
@@ -585,6 +590,47 @@ static gboolean idle_set_close_to_tray(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
+static void apply_user_scripts(void) {
+    if (!g_app.ucm) return;
+    webkit_user_content_manager_remove_all_scripts(g_app.ucm);
+
+    if (g_app.preload_js && g_app.preload_js[0] != '\0') {
+        WebKitUserScript *preload_script = webkit_user_script_new(
+            g_app.preload_js,
+            WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START,
+            NULL,
+            NULL
+        );
+        webkit_user_content_manager_add_script(g_app.ucm, preload_script);
+        webkit_user_script_unref(preload_script);
+    }
+
+    if (g_app.ad_block && g_app.adblock_js && g_app.adblock_js[0] != '\0') {
+        WebKitUserScript *ad_script = webkit_user_script_new(
+            g_app.adblock_js,
+            WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
+            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START,
+            NULL,
+            NULL
+        );
+        webkit_user_content_manager_add_script(g_app.ucm, ad_script);
+        webkit_user_script_unref(ad_script);
+    }
+
+    if (g_app.inject_js && g_app.inject_js[0] != '\0') {
+        WebKitUserScript *script = webkit_user_script_new(
+            g_app.inject_js,
+            WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
+            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END,
+            NULL,
+            NULL
+        );
+        webkit_user_content_manager_add_script(g_app.ucm, script);
+        webkit_user_script_unref(script);
+    }
+}
+
 static gboolean idle_set_always_on_top(gpointer data) {
     bool enabled = GPOINTER_TO_INT(data) != 0;
     g_app.always_on_top = enabled;
@@ -592,8 +638,16 @@ static gboolean idle_set_always_on_top(gpointer data) {
         gtk_window_set_keep_above(GTK_WINDOW(g_app.window), enabled);
     }
     if (g_app.btn_pin) {
+        g_signal_handlers_block_by_func(g_app.btn_pin, G_CALLBACK(on_pin_toggled), NULL);
         gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(g_app.btn_pin), enabled);
+        g_signal_handlers_unblock_by_func(g_app.btn_pin, G_CALLBACK(on_pin_toggled), NULL);
     }
+    return G_SOURCE_REMOVE;
+}
+
+static gboolean idle_set_ad_block(gpointer data) {
+    g_app.ad_block = GPOINTER_TO_INT(data) != 0;
+    apply_user_scripts();
     return G_SOURCE_REMOVE;
 }
 
@@ -635,6 +689,10 @@ void ytm_set_always_on_top(bool enabled) {
     g_idle_add(idle_set_always_on_top, GINT_TO_POINTER(enabled ? 1 : 0));
 }
 
+void ytm_set_ad_block(bool enabled) {
+    g_idle_add(idle_set_ad_block, GINT_TO_POINTER(enabled ? 1 : 0));
+}
+
 static GtkWidget *make_icon_button(const char *icon_name, const char *tooltip) {
     GtkWidget *btn = gtk_button_new_from_icon_name(icon_name, GTK_ICON_SIZE_BUTTON);
     gtk_widget_set_tooltip_text(btn, tooltip);
@@ -667,6 +725,10 @@ void ytm_run(const ytm_options_t *opts) {
     g_object_unref(css);
 
     g_app.home_url = g_strdup(opts->home_url ? opts->home_url : "https://music.youtube.com/");
+    g_app.preload_js = g_strdup(opts->preload_js ? opts->preload_js : "");
+    g_app.inject_js = g_strdup(opts->inject_js ? opts->inject_js : "");
+    g_app.adblock_js = g_strdup(opts->adblock_js ? opts->adblock_js : "");
+    g_app.ad_block = opts->ad_block;
     g_app.close_to_tray = opts->close_to_tray;
     g_app.always_on_top = opts->always_on_top;
     g_app.saved_w = opts->width > 0 ? opts->width : 1220;
@@ -682,20 +744,24 @@ void ytm_run(const ytm_options_t *opts) {
     gtk_window_set_keep_above(GTK_WINDOW(win), opts->always_on_top);
 
     if (opts->icon_rgba && opts->icon_size > 0) {
+        gsize buf_len = (gsize)opts->icon_size * (gsize)opts->icon_size * 4;
+        guchar *icon_copy = (guchar *)g_memdup2(opts->icon_rgba, buf_len);
         GdkPixbuf *pix = gdk_pixbuf_new_from_data(
-            opts->icon_rgba,
+            icon_copy,
             GDK_COLORSPACE_RGB,
             TRUE,
             8,
             opts->icon_size,
             opts->icon_size,
             opts->icon_size * 4,
-            NULL,
+            (GdkPixbufDestroyNotify)g_free,
             NULL
         );
         if (pix) {
             gtk_window_set_icon(GTK_WINDOW(win), pix);
             g_object_unref(pix);
+        } else {
+            g_free(icon_copy);
         }
     }
 
@@ -779,46 +845,12 @@ void ytm_run(const ytm_options_t *opts) {
     webkit_cookie_manager_set_accept_policy(cookie_mgr, WEBKIT_COOKIE_POLICY_ACCEPT_ALWAYS);
     g_free(cookie_path);
 
-    // UserContentManager for AdBlock (DOCUMENT_START) & JS bridge (DOCUMENT_END)
+    // UserContentManager for Preload/AdBlock (DOCUMENT_START) & JS bridge (DOCUMENT_END)
     WebKitUserContentManager *ucm = webkit_user_content_manager_new();
+    g_app.ucm = ucm;
     webkit_user_content_manager_register_script_message_handler(ucm, "ytm");
     g_signal_connect(ucm, "script-message-received::ytm", G_CALLBACK(on_script_message), NULL);
-
-    if (opts->preload_js && opts->preload_js[0] != '\0') {
-        WebKitUserScript *preload_script = webkit_user_script_new(
-            opts->preload_js,
-            WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
-            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START,
-            NULL,
-            NULL
-        );
-        webkit_user_content_manager_add_script(ucm, preload_script);
-        webkit_user_script_unref(preload_script);
-    }
-
-    if (opts->ad_block && opts->adblock_js && opts->adblock_js[0] != '\0') {
-        WebKitUserScript *ad_script = webkit_user_script_new(
-            opts->adblock_js,
-            WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
-            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START,
-            NULL,
-            NULL
-        );
-        webkit_user_content_manager_add_script(ucm, ad_script);
-        webkit_user_script_unref(ad_script);
-    }
-
-    if (opts->inject_js && opts->inject_js[0] != '\0') {
-        WebKitUserScript *script = webkit_user_script_new(
-            opts->inject_js,
-            WEBKIT_USER_CONTENT_INJECT_TOP_FRAME,
-            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END,
-            NULL,
-            NULL
-        );
-        webkit_user_content_manager_add_script(ucm, script);
-        webkit_user_script_unref(script);
-    }
+    apply_user_scripts();
 
     // Explicitly allow autoplay with sound so track-to-track transitions and
     // MPRIS/headset Play commands are never blocked by WebKitGTK's default
@@ -885,7 +917,15 @@ void ytm_run(const ytm_options_t *opts) {
 
     gtk_main();
 
+    g_app.window = NULL;
+    g_app.header = NULL;
+    g_app.webview = NULL;
+    g_app.ucm = NULL;
     g_free(g_app.home_url);
+    g_free(g_app.preload_js);
+    g_free(g_app.inject_js);
+    g_free(g_app.adblock_js);
+    memset(&g_app, 0, sizeof(g_app));
     g_object_unref(ctx);
     g_object_unref(data_mgr);
     g_object_unref(ucm);

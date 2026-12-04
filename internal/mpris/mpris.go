@@ -40,6 +40,7 @@ type Server struct {
 	props    *prop.Properties
 	handlers Handlers
 	track    state.TrackState
+	trackSeq uint64
 }
 
 // Start registers the MPRIS2 service on the session bus.
@@ -82,7 +83,7 @@ func Start(h Handlers) (*Server, error) {
 			"LoopStatus":     {Value: "None", Writable: false, Emit: prop.EmitTrue},
 			"Rate":           {Value: 1.0, Writable: false, Emit: prop.EmitTrue},
 			"Shuffle":        {Value: false, Writable: false, Emit: prop.EmitTrue},
-			"Metadata":       {Value: buildMetadata(state.TrackState{}), Writable: false, Emit: prop.EmitTrue},
+			"Metadata":       {Value: buildMetadata(state.TrackState{}, 0), Writable: false, Emit: prop.EmitTrue},
 			"Volume": {
 				Value:    1.0,
 				Writable: true,
@@ -156,12 +157,23 @@ func Start(h Handlers) (*Server, error) {
 
 // Update refreshes MPRIS2 playback metadata, status, position, and volume.
 func (s *Server) Update(t state.TrackState) {
-	if s == nil || s.props == nil {
+	if s == nil {
 		return
 	}
 	s.mu.Lock()
+	props := s.props
+	if s.conn == nil || props == nil {
+		s.mu.Unlock()
+		return
+	}
 	prev := s.track
 	s.track = t
+	metaChanged := t.Title != prev.Title || t.Artist != prev.Artist || t.Album != prev.Album ||
+		t.ArtworkURL != prev.ArtworkURL || int64(t.DurationSec) != int64(prev.DurationSec)
+	if t.Title != prev.Title || t.Artist != prev.Artist {
+		s.trackSeq++
+	}
+	seq := s.trackSeq
 	s.mu.Unlock()
 
 	status := "Stopped"
@@ -183,20 +195,19 @@ func (s *Server) Update(t state.TrackState) {
 	}
 
 	if status != prevStatus {
-		s.props.SetMust(ifacePlay, "PlaybackStatus", status)
+		props.SetMust(ifacePlay, "PlaybackStatus", status)
 	}
 
-	if t.Title != prev.Title || t.Artist != prev.Artist || t.Album != prev.Album ||
-		t.ArtworkURL != prev.ArtworkURL || int64(t.DurationSec) != int64(prev.DurationSec) {
-		s.props.SetMust(ifacePlay, "Metadata", buildMetadata(t))
+	if metaChanged {
+		props.SetMust(ifacePlay, "Metadata", buildMetadata(t, seq))
 	}
 
 	if t.Volume >= 0 && t.Volume <= 1 && t.Volume != prev.Volume {
-		s.props.SetMust(ifacePlay, "Volume", t.Volume)
+		props.SetMust(ifacePlay, "Volume", t.Volume)
 	}
 
 	posUS := int64(t.PositionSec * 1_000_000)
-	s.props.SetMust(ifacePlay, "Position", posUS)
+	props.SetMust(ifacePlay, "Position", posUS)
 }
 
 // Close releases the D-Bus connection.
@@ -204,13 +215,18 @@ func (s *Server) Close() {
 	if s == nil {
 		return
 	}
-	if s.conn != nil {
-		_ = s.conn.Close()
+	s.mu.Lock()
+	conn := s.conn
+	s.conn = nil
+	s.props = nil
+	s.mu.Unlock()
+	if conn != nil {
+		_ = conn.Close()
 	}
 }
 
-func buildMetadata(t state.TrackState) map[string]dbus.Variant {
-	trackID := dbus.ObjectPath("/org/mpris/MediaPlayer2/youtubemusic/track/0")
+func buildMetadata(t state.TrackState, seq uint64) map[string]dbus.Variant {
+	trackID := dbus.ObjectPath(fmt.Sprintf("/org/mpris/MediaPlayer2/youtubemusic/track/%d", seq))
 	m := map[string]dbus.Variant{
 		"mpris:trackid": dbus.MakeVariant(trackID),
 	}
@@ -303,13 +319,32 @@ func (p *playerMethods) Seek(offset int64) *dbus.Error {
 	if p.s.handlers.Seek != nil {
 		p.s.handlers.Seek(float64(offset) / 1_000_000.0)
 	}
+	p.s.mu.Lock()
+	conn := p.s.conn
+	newPosUS := int64(p.s.track.PositionSec*1_000_000) + offset
+	if newPosUS < 0 {
+		newPosUS = 0
+	}
+	p.s.mu.Unlock()
+	if conn != nil {
+		_ = conn.Emit(objectPath, ifacePlay+".Seeked", newPosUS)
+	}
 	return nil
 }
 
 func (p *playerMethods) SetPosition(trackID dbus.ObjectPath, position int64) *dbus.Error {
 	_ = trackID
+	if position < 0 {
+		position = 0
+	}
 	if p.s.handlers.SetPosition != nil {
 		p.s.handlers.SetPosition(float64(position) / 1_000_000.0)
+	}
+	p.s.mu.Lock()
+	conn := p.s.conn
+	p.s.mu.Unlock()
+	if conn != nil {
+		_ = conn.Emit(objectPath, ifacePlay+".Seeked", position)
 	}
 	return nil
 }

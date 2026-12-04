@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -16,7 +17,7 @@ const (
 	DefaultUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36"
 )
 
-// Config stores user preferences and window geometry.
+// Config stores user preferences, window geometry, and last playback state.
 type Config struct {
 	Width              int     `json:"width"`
 	Height             int     `json:"height"`
@@ -28,13 +29,18 @@ type Config struct {
 	ZoomLevel          float64 `json:"zoom_level"`
 	UserAgent          string  `json:"user_agent"`
 	LastURL            string  `json:"last_url"`
+	LastTrackURL       string  `json:"last_track_url,omitempty"`
+	LastTrackTitle     string  `json:"last_track_title,omitempty"`
+	LastPosition       float64 `json:"last_position,omitempty"`
+	LastWasPlaying     bool    `json:"last_was_playing,omitempty"`
 }
 
-// Manager handles thread-safe loading and saving of Config.
+// Manager handles thread-safe loading and atomic saving of Config.
 type Manager struct {
-	mu   sync.RWMutex
-	cfg  Config
-	path string
+	mu      sync.RWMutex
+	writeMu sync.Mutex
+	cfg     Config
+	path    string
 }
 
 // DefaultConfig returns sensible defaults for first launch.
@@ -97,7 +103,7 @@ func Load() (*Manager, error) {
 	}
 
 	raw, err := os.ReadFile(m.path)
-	if err == nil {
+	if err == nil && len(raw) > 0 {
 		var loaded Config
 		// Pre-populate defaults for fields that may not exist in older config files
 		loaded.AdBlock = true
@@ -122,6 +128,16 @@ func Load() (*Manager, error) {
 			if loaded.LastURL != "" {
 				m.cfg.LastURL = loaded.LastURL
 			}
+			if loaded.LastTrackURL != "" {
+				m.cfg.LastTrackURL = loaded.LastTrackURL
+			}
+			m.cfg.LastTrackTitle = loaded.LastTrackTitle
+			if loaded.LastPosition >= 0 {
+				m.cfg.LastPosition = loaded.LastPosition
+			}
+			m.cfg.LastWasPlaying = loaded.LastWasPlaying
+		} else {
+			_ = m.Save()
 		}
 	} else {
 		_ = m.Save()
@@ -137,6 +153,32 @@ func (m *Manager) Get() Config {
 	return m.cfg
 }
 
+func (m *Manager) writeAtomic(data []byte) error {
+	m.writeMu.Lock()
+	defer m.writeMu.Unlock()
+
+	tmpPath := m.path + ".tmp"
+	f, err := os.OpenFile(tmpPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return os.Rename(tmpPath, m.path)
+}
+
 // Update mutates configuration atomically and persists it to disk.
 func (m *Manager) Update(fn func(*Config)) error {
 	m.mu.Lock()
@@ -146,10 +188,10 @@ func (m *Manager) Update(fn func(*Config)) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(m.path, data, 0o644)
+	return m.writeAtomic(data)
 }
 
-// Save writes the current configuration to disk.
+// Save writes the current configuration to disk atomically.
 func (m *Manager) Save() error {
 	m.mu.RLock()
 	data, err := json.MarshalIndent(m.cfg, "", "  ")
@@ -157,7 +199,7 @@ func (m *Manager) Save() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(m.path, data, 0o644)
+	return m.writeAtomic(data)
 }
 
 // AutostartPath returns the XDG autostart desktop file path.
@@ -191,6 +233,9 @@ func SetAutostart(enabled bool) error {
 	execPath, err := os.Executable()
 	if err != nil || execPath == "" {
 		execPath = AppID
+	}
+	if strings.ContainsAny(execPath, " \t") {
+		execPath = `"` + execPath + `"`
 	}
 	content := "[Desktop Entry]\n" +
 		"Type=Application\n" +

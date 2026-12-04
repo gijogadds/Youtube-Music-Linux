@@ -40,6 +40,7 @@ void ytm_set_title(const char *title, const char *subtitle);
 void ytm_set_playing(bool playing);
 void ytm_set_close_to_tray(bool enabled);
 void ytm_set_always_on_top(bool enabled);
+void ytm_set_ad_block(bool enabled);
 
 // Fluid 60 FPS Mini-Player mode on the live WebView window
 void ytm_mini_show(void);

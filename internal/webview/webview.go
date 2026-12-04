@@ -53,21 +53,51 @@ type Options struct {
 	CloseToTray    bool
 	AlwaysOnTop    bool
 	AdBlock        bool
+	ResumePosition float64
+	ResumeAutoPlay bool
 	IconRGBA       []byte
 	IconSize       int
 	Callbacks      Callbacks
 }
 
 var (
-	cbMu sync.RWMutex
-	cb   Callbacks
+	cbMu      sync.RWMutex
+	cb        Callbacks
+	trackCh   chan state.TrackState
+	trackOnce sync.Once
 )
+
+func initTrackWorker() {
+	trackOnce.Do(func() {
+		trackCh = make(chan state.TrackState, 64)
+		go func() {
+			for st := range trackCh {
+				cbMu.RLock()
+				fn := cb.OnTrackState
+				cbMu.RUnlock()
+				if fn != nil {
+					fn(st)
+				}
+			}
+		}()
+	})
+}
 
 // Run starts the GTK3 main loop and blocks until the application quits.
 func Run(opts Options) {
+	initTrackWorker()
 	cbMu.Lock()
 	cb = opts.Callbacks
 	cbMu.Unlock()
+
+	resumeBootstrap := ""
+	if opts.ResumePosition > 0 || opts.ResumeAutoPlay {
+		resumeBootstrap = fmt.Sprintf(
+			"window.__ytmResume = { position: %.2f, autoPlay: %t };\n",
+			opts.ResumePosition,
+			opts.ResumeAutoPlay,
+		)
+	}
 
 	cAppID := C.CString(opts.AppID)
 	cAppName := C.CString(opts.AppName)
@@ -77,7 +107,7 @@ func Run(opts Options) {
 	cCacheDir := C.CString(opts.CacheDir)
 	cUserAgent := C.CString(opts.UserAgent)
 	cPreloadJS := C.CString(preloadJS)
-	cInjectJS := C.CString(injectJS)
+	cInjectJS := C.CString(resumeBootstrap + injectJS)
 	cAdblockJS := C.CString(adblockJS)
 
 	defer func() {
@@ -188,6 +218,11 @@ func SetAlwaysOnTop(enabled bool) {
 	C.ytm_set_always_on_top(C.bool(enabled))
 }
 
+// SetAdBlock updates whether the AdBlock script is injected on page loads.
+func SetAdBlock(enabled bool) {
+	C.ytm_set_ad_block(C.bool(enabled))
+}
+
 // Playback helper commands
 func PlayPause()              { EvalJS("window.__ytmControl && window.__ytmControl.playPause();") }
 func Play()                   { EvalJS("window.__ytmControl && window.__ytmControl.play();") }
@@ -206,11 +241,20 @@ func goOnTrackMessage(cJSON *C.char) {
 	if err := json.Unmarshal([]byte(raw), &st); err != nil {
 		return
 	}
-	cbMu.RLock()
-	fn := cb.OnTrackState
-	cbMu.RUnlock()
-	if fn != nil {
-		go fn(st)
+	if trackCh != nil {
+		select {
+		case trackCh <- st:
+		default:
+			// Drop oldest queued state if full to keep the latest state ordered
+			select {
+			case <-trackCh:
+			default:
+			}
+			select {
+			case trackCh <- st:
+			default:
+			}
+		}
 	}
 }
 

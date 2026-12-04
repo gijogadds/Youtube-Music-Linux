@@ -145,6 +145,106 @@
   let expectAutoAdvance = false;
   let endedAt = 0;
 
+  // Startup playback resume state (injected from Go config.json)
+  let resumeCfg = (window.__ytmResume && typeof window.__ytmResume === 'object') ? window.__ytmResume : null;
+  let resumePending = !!(resumeCfg && (resumeCfg.position > 3 || resumeCfg.autoPlay === false));
+  const resumeDeadline = Date.now() + 20000;
+
+  function cancelResume() {
+    resumePending = false;
+  }
+
+  function tryResumePlayback() {
+    if (!resumePending || !resumeCfg) return;
+    if (Date.now() > resumeDeadline) {
+      resumePending = false;
+      return;
+    }
+    if (!window.location.hostname.includes('music.youtube.com')) return;
+
+    const v = getVideo();
+    if (!v || !Number.isFinite(v.duration) || v.duration <= 5) return;
+
+    const targetPos = Number(resumeCfg.position) || 0;
+    const shouldAutoPlay = !!resumeCfg.autoPlay;
+    resumePending = false;
+
+    if (targetPos > 3 && targetPos < v.duration - 5) {
+      const p = getMoviePlayer();
+      if (p && typeof p.seekTo === 'function') {
+        try { p.seekTo(targetPos, true); } catch (_) {}
+      }
+      try { v.currentTime = targetPos; } catch (_) {}
+      // Re-assert position briefly in case YTM's initial buffer resets currentTime to 0
+      setTimeout(function () {
+        const vv = getVideo();
+        if (vv && Math.abs(vv.currentTime - targetPos) > 4 && targetPos < vv.duration - 5) {
+          try { vv.currentTime = targetPos; } catch (_) {}
+        }
+      }, 600);
+    }
+
+    if (shouldAutoPlay) {
+      if (v.paused) {
+        doPlay();
+      }
+    } else {
+      // User closed the app while paused: keep track loaded at exact position, paused.
+      userPaused = true;
+      setTimeout(function () {
+        const vv = getVideo();
+        if (vv && !vv.paused && userPaused) {
+          doPause();
+        }
+      }, 250);
+    }
+    scheduleEmit();
+  }
+
+  function getWatchURL() {
+    let videoId = '';
+    let listId = '';
+
+    const p = getMoviePlayer();
+    if (p) {
+      try {
+        if (typeof p.getVideoData === 'function') {
+          const vd = p.getVideoData();
+          if (vd && vd.video_id) videoId = String(vd.video_id);
+          if (vd && vd.list) listId = String(vd.list);
+        }
+      } catch (_) {}
+      if (!listId && typeof p.getPlaylistId === 'function') {
+        try {
+          const pid = p.getPlaylistId();
+          if (pid) listId = String(pid);
+        } catch (_) {}
+      }
+      if (!videoId && typeof p.getVideoUrl === 'function') {
+        try {
+          const u = new URL(p.getVideoUrl());
+          videoId = u.searchParams.get('v') || '';
+          if (!listId) listId = u.searchParams.get('list') || '';
+        } catch (_) {}
+      }
+    }
+
+    try {
+      const cur = new URL(window.location.href);
+      if (cur.pathname === '/watch') {
+        if (!videoId) videoId = cur.searchParams.get('v') || '';
+        if (!listId) listId = cur.searchParams.get('list') || '';
+      }
+    } catch (_) {}
+
+    if (!videoId) return '';
+    let watch = 'https://music.youtube.com/watch?v=' + encodeURIComponent(videoId);
+    if (listId) {
+      watch += '&list=' + encodeURIComponent(listId);
+    }
+    return watch;
+  }
+
   function scheduleEmit() {
     emitState();
     setTimeout(emitState, 150);
@@ -207,6 +307,7 @@
 
   window.__ytmControl = {
     playPause: function () {
+      cancelResume();
       const v = getVideo();
       if (v) {
         if (v.paused || v.ended) {
@@ -220,15 +321,19 @@
       scheduleEmit();
     },
     play: function () {
+      cancelResume();
       doPlay();
     },
     pause: function () {
+      cancelResume();
       doPause();
     },
     stop: function () {
+      cancelResume();
       doPause();
     },
     next: function () {
+      cancelResume();
       userPaused = false;
       expectAutoAdvance = true;
       endedAt = Date.now();
@@ -246,6 +351,7 @@
       scheduleEmit();
     },
     previous: function () {
+      cancelResume();
       userPaused = false;
       expectAutoAdvance = true;
       endedAt = Date.now();
@@ -389,6 +495,7 @@
       album,
       artwork,
       url: window.location.href,
+      watch_url: getWatchURL(),
       playing,
       position: Math.floor(position),
       duration: Math.floor(duration),
@@ -410,6 +517,7 @@
   }
 
   setInterval(function () {
+    tryResumePlayback();
     ensureContinuousPlayback();
     emitState();
   }, 1000);
@@ -417,15 +525,18 @@
   document.addEventListener('play', function () {
     userPaused = false;
     expectAutoAdvance = false;
+    tryResumePlayback();
     emitState();
   }, true);
   document.addEventListener('playing', function () {
     userPaused = false;
     expectAutoAdvance = false;
+    tryResumePlayback();
     emitState();
   }, true);
   document.addEventListener('pause', emitState, true);
   document.addEventListener('ended', function () {
+    cancelResume();
     if (!userPaused) {
       expectAutoAdvance = true;
       endedAt = Date.now();
@@ -433,12 +544,17 @@
     emitState();
   }, true);
   document.addEventListener('loadedmetadata', function () {
+    tryResumePlayback();
     ensureContinuousPlayback();
     emitState();
   }, true);
   document.addEventListener('canplay', function () {
+    tryResumePlayback();
     ensureContinuousPlayback();
     emitState();
   }, true);
-  document.addEventListener('durationchange', emitState, true);
+  document.addEventListener('durationchange', function () {
+    tryResumePlayback();
+    emitState();
+  }, true);
 })();

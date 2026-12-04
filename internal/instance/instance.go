@@ -41,6 +41,7 @@ func Acquire(cacheDir, cmd string, onCommand func(string)) (*Guard, bool, error)
 	if err != nil {
 		return nil, false, err
 	}
+	_ = os.Chmod(sockPath, 0o600)
 
 	g := &Guard{
 		sockPath: sockPath,

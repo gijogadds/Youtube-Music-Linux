@@ -94,6 +94,9 @@ func main() {
 		stateMu           sync.Mutex
 		currentTrack      state.TrackState
 		lastNotifKey      string
+		notifTimer        *time.Timer
+		lastSavedTrackURL string
+		lastSavedAt       time.Time
 		lastArtURL        string
 		cachedArtBytes    []byte
 		windowVisible     = !(cfg.StartMinimized || *flagMinimized)
@@ -103,6 +106,25 @@ func main() {
 		notifier          = notify.New()
 	)
 	defer notifier.Close()
+
+	savePlaybackState := func(st state.TrackState) {
+		watchURL := st.WatchURL
+		if watchURL == "" && strings.HasPrefix(st.URL, "https://music.youtube.com/watch?v=") {
+			watchURL = st.URL
+		}
+		if watchURL == "" || st.Title == "" {
+			return
+		}
+		_ = cfgMgr.Update(func(c *config.Config) {
+			c.LastTrackURL = watchURL
+			c.LastTrackTitle = st.Title
+			c.LastPosition = st.PositionSec
+			c.LastWasPlaying = st.Playing
+			if strings.HasPrefix(st.URL, "https://music.youtube.com/") {
+				c.LastURL = st.URL
+			}
+		})
+	}
 
 	refreshTray := func() {
 		if trayIcon == nil {
@@ -193,9 +215,12 @@ func main() {
 		OnNext:             webview.Next,
 		OnPrevious:         webview.Previous,
 		OnToggleAdBlock: func() {
+			var next bool
 			_ = cfgMgr.Update(func(c *config.Config) {
 				c.AdBlock = !c.AdBlock
+				next = c.AdBlock
 			})
+			webview.SetAdBlock(next)
 			refreshTray()
 			webview.Reload()
 		},
@@ -235,15 +260,26 @@ func main() {
 		defer trayIcon.Close()
 	}
 
-	// Graceful exit on SIGINT / SIGTERM
+	// Graceful exit on SIGINT / SIGTERM (persist latest playback position before quitting)
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		<-sigCh
+		stateMu.Lock()
+		tr := currentTrack
+		stateMu.Unlock()
+		savePlaybackState(tr)
 		webview.Quit()
 	}()
 
 	startURL := cfg.LastURL
+	var resumePos float64
+	var resumeAutoPlay bool
+	if strings.HasPrefix(cfg.LastTrackURL, "https://music.youtube.com/watch?v=") {
+		startURL = cfg.LastTrackURL
+		resumePos = cfg.LastPosition
+		resumeAutoPlay = cfg.LastWasPlaying
+	}
 	if startURL == "" {
 		startURL = config.HomeURL
 	}
@@ -264,6 +300,8 @@ func main() {
 		CloseToTray:    cfg.CloseToTray,
 		AlwaysOnTop:    cfg.AlwaysOnTop,
 		AdBlock:        cfg.AdBlock,
+		ResumePosition: resumePos,
+		ResumeAutoPlay: resumeAutoPlay,
 		IconRGBA:       icon.RenderRGBA(128),
 		IconSize:       128,
 		Callbacks: webview.Callbacks{
@@ -272,15 +310,54 @@ func main() {
 				prev := currentTrack
 				currentTrack = st
 				notifKey := st.Title + "|" + st.Artist
-				shouldNotify := st.Playing && st.Title != "" && notifKey != lastNotifKey
-				if shouldNotify {
-					lastNotifKey = notifKey
+				shouldScheduleNotify := st.Playing && st.Title != "" && notifKey != lastNotifKey
+				if shouldScheduleNotify {
+					if notifTimer != nil {
+						notifTimer.Stop()
+					}
+					pendingKey := notifKey
+					pendingTitle := st.Title
+					pendingArtist := st.Artist
+					pendingAlbum := st.Album
+					notifTimer = time.AfterFunc(800*time.Millisecond, func() {
+						stateMu.Lock()
+						if currentTrack.Title != pendingTitle || !currentTrack.Playing || pendingKey == lastNotifKey {
+							stateMu.Unlock()
+							return
+						}
+						lastNotifKey = pendingKey
+						stateMu.Unlock()
+
+						if cfgMgr.Get().TrackNotifications {
+							body := pendingArtist
+							if pendingAlbum != "" && pendingAlbum != pendingArtist {
+								body += " — " + pendingAlbum
+							}
+							notifier.ShowTrack(pendingTitle, body)
+						}
+					})
 				}
 				artChanged := st.ArtworkURL != "" && st.ArtworkURL != lastArtURL
 				if artChanged {
 					lastArtURL = st.ArtworkURL
 				}
+
+				watchURL := st.WatchURL
+				if watchURL == "" && strings.HasPrefix(st.URL, "https://music.youtube.com/watch?v=") {
+					watchURL = st.URL
+				}
+				shouldSaveProgress := watchURL != "" && st.Title != "" && (watchURL != lastSavedTrackURL ||
+					st.Playing != prev.Playing ||
+					time.Since(lastSavedAt) >= 5*time.Second)
+				if shouldSaveProgress {
+					lastSavedTrackURL = watchURL
+					lastSavedAt = time.Now()
+				}
 				stateMu.Unlock()
+
+				if shouldSaveProgress {
+					savePlaybackState(st)
+				}
 
 				if mprisSrv != nil {
 					mprisSrv.Update(st)
@@ -321,14 +398,6 @@ func main() {
 					}
 					refreshTray()
 				}
-
-				if shouldNotify && cfgMgr.Get().TrackNotifications {
-					body := st.Artist
-					if st.Album != "" && st.Album != st.Artist {
-						body += " — " + st.Album
-					}
-					notifier.ShowTrack(st.Title, body)
-				}
 			},
 			OnWindowVisibility: func(visible bool) {
 				stateMu.Lock()
@@ -366,4 +435,12 @@ func main() {
 			},
 		},
 	})
+
+	stateMu.Lock()
+	if notifTimer != nil {
+		notifTimer.Stop()
+	}
+	finalTrack := currentTrack
+	stateMu.Unlock()
+	savePlaybackState(finalTrack)
 }
